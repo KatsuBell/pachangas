@@ -53,6 +53,19 @@
         .generator-grid input { width: 100%; padding: 8px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.85rem; }
         .btn-balance { background: #8e44ad; color: white; border: none; padding: 10px 15px; font-weight: bold; border-radius: 6px; cursor: pointer; margin-top: 12px; width: 100%; font-size: 0.95rem; }
 
+        .niv-box { margin-top: 10px; border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; font-size: .85rem; color: #2c3e50; }
+        .niv-box summary { cursor: pointer; font-weight: bold; padding: 4px 0; }
+        .niv-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid #eee; }
+        .niv-row select { padding: 7px; border-radius: 5px; border: 1px solid #ccc; font-size: .85rem; }
+        .prop-aviso { font-size: .8rem; color: #7a5200; background: #fff6df; border-radius: 6px; padding: 8px 10px; margin-top: 10px; }
+        .prop-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }
+        .prop { text-align: left; font: inherit; font-size: .85rem; color: #2c3e50; background: #f7f9fa; border: 2px solid #d5dce1; border-radius: 8px; padding: 10px; cursor: pointer; }
+        .prop.sel { border-color: #8e44ad; background: #f6effa; }
+        .prop b { display: block; }
+        .prop-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; line-height: 1.5; }
+        .prop small { color: #566573; }
+        .btn-send { display: block; width: 100%; padding: 12px; background: #2471a3; color: white; border: none; font-size: 1rem; font-weight: bold; cursor: pointer; border-radius: 8px; margin-top: 1.2rem; }
+        .btn-send:disabled { background: #95a5a6; opacity: .6; cursor: not-allowed; }
         .team-setup-container { display: flex; gap: 1.5rem; margin-top: 15px; }
         .team-setup { flex: 1; padding: 1rem; border-radius: 8px; }
         .team-setup.black { background-color: var(--team-black); color: var(--text-light); }
@@ -256,6 +269,8 @@ body.gk-flash::after{content:'';position:fixed;inset:0;pointer-events:none;z-ind
             <p style="margin: 0 0 10px 0; font-size: 0.8rem; color: #666;">Selecciona o escribe los 10 jugadores convocados hoy. Pulsa Intro para avanzar rápido de un campo a otro.</p>
             <div class="generator-grid" id="generator-inputs-grid"></div>
             <button class="btn-balance" onclick="autoBalanceTeams()">⚖️ Balancear y Asignar Equipos</button>
+            <details class="niv-box" id="niv-box" ontoggle="if (this.open) pintarNiveles()"><summary>🎚️ Ajustar el nivel (solo lo ves tú)</summary><div id="niv-list"></div></details>
+            <div id="prop-box"></div>
         </div>
 
         <div class="team-setup-container">
@@ -276,6 +291,7 @@ body.gk-flash::after{content:'';position:fixed;inset:0;pointer-events:none;z-ind
                 <input type="text" class="player-input white-player" list="registered-players-list" placeholder="Jugador 5" oninput="checkInputs()" onchange="checkInputs()">
             </div>
         </div>
+        <button id="btn-send-teams" class="btn-send" disabled onclick="enviarEquipos()">📲 Enviar equipos</button>
         <button id="btn-start-match" class="btn-start" disabled onclick="startMatch()">Iniciar Partido Nuevo</button>
     </div>
 
@@ -632,95 +648,144 @@ body.gk-flash::after{content:'';position:fixed;inset:0;pointer-events:none;z-ind
             let allFilled = true;
             setupInputs.forEach(input => { if (input.value.trim() === '') allFilled = false; });
             document.getElementById('btn-start-match').disabled = !allFilled;
+            document.getElementById('btn-send-teams').disabled = !allFilled;
         }
+
+        // ===== Generador de equipos =====
+        // Nota de cada jugador = mitad rendimiento (goles, asistencias, recuperaciones) + mitad resultados + ajuste manual
+        const EQ = { encoger: 5, asist: 0.7, rec: 0.25, resultados: 0.5, diasMitad: 365, regular: 8, tope: 8, paso: 0.8 };
+        const NIVELES = [[-2, 'Mucho peor'], [-1, 'Algo peor'], [0, 'Como dicen sus números'], [1, 'Algo mejor'], [2, 'Mucho mejor']];
+        let propuestas = [], nombresWeb = {};
+
+        function leerNiveles() { try { return JSON.parse(localStorage.getItem('futsal_niveles') || '{}'); } catch (e) { return {}; } }
+
+        function calcularNotas(history, niveles) {
+            const acc = {}, tot = { g: [0, 0], a: [0, 0], d: [0, 0] }, filas = [], hoy = Date.now();
+            history.forEach(m => {
+                if (!m.matchData || !m.matchData.white || !m.matchData.black) return;
+                const sd = m.sinDatos || (m.imported ? ['rec', 'faltas'] : []), x = {};
+                ['white', 'black'].forEach(t => m.matchData[t].players.forEach(p => {
+                    const k = normalizeName(p.name); if (!k) return;
+                    const A = acc[k] = acc[k] || { g: [0, 0], a: [0, 0], d: [0, 0] };
+                    const suma = (c, v) => { A[c][0] += v; A[c][1]++; tot[c][0] += v; tot[c][1]++; };
+                    suma('g', (p.goalsList || []).length);
+                    if (!sd.includes('asist')) suma('a', p.ast || 0);
+                    if (!sd.includes('rec')) suma('d', p.def || 0);
+                    x[k] = (x[k] || 0) + (t === 'white' ? 1 : -1);
+                }));
+                const dif = ((m.score || {}).white || 0) - ((m.score || {}).black || 0);
+                filas.push({ x, y: Math.max(-EQ.tope, Math.min(EQ.tope, dif)), w: Math.pow(0.5, Math.max(0, hoy - new Date(m.date)) / 864e5 / EQ.diasMitad) });
+            });
+            const ks = Object.keys(acc), n = ks.length, ix = {}; ks.forEach((k, i) => ix[k] = i);
+            const media = c => tot[c][1] ? tot[c][0] / tot[c][1] : 0;
+            const extra = (k, c) => (acc[k][c][0] + EQ.encoger * media(c)) / (acc[k][c][1] + EQ.encoger) - media(c);
+            const ata = {}, def = {};
+            ks.forEach(k => { ata[k] = extra(k, 'g') + EQ.asist * extra(k, 'a'); def[k] = EQ.rec * extra(k, 'd'); });
+            // Resultados: cuánto suma o resta cada jugador a la diferencia de goles, descontando compañeros y rivales
+            const M = ks.map((_, i) => { const f = new Array(n + 1).fill(0); f[i] = EQ.regular; return f; });
+            filas.forEach(f => { const e = Object.entries(f.x); e.forEach(([a, va]) => { e.forEach(([b, vb]) => { M[ix[a]][ix[b]] += f.w * va * vb; }); M[ix[a]][n] += f.w * va * f.y; }); });
+            for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { const q = M[j][i] / M[i][i]; if (q) for (let c = i; c <= n; c++) M[j][c] -= q * M[i][c]; }
+            const res = new Array(n).fill(0);
+            for (let i = n - 1; i >= 0; i--) { let v = M[i][n]; for (let c = i + 1; c < n; c++) v -= M[i][c] * res[c]; res[i] = v / M[i][i]; }
+            const desv = v => { if (!v.length) return 1; const mu = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - mu) * (b - mu), 0) / v.length) || 1; };
+            const sp = desv(ks.map(k => ata[k] + def[k])), sr = desv(res);
+            return k => {
+                const aj = ((niveles[k] || {}).n || 0) * EQ.paso, hay = k in ix;
+                return { nota: (hay ? (1 - EQ.resultados) * (ata[k] + def[k]) / sp + EQ.resultados * res[ix[k]] / sr : 0) + aj, ata: hay ? ata[k] : 0, def: hay ? def[k] : 0, pj: hay ? acc[k].g[1] : 0 };
+            };
+        }
+
+        // Los 126 repartos posibles, del más igualado al menos
+        function todosLosRepartos(keys, nota) {
+            const N = keys.map(nota), out = [];
+            for (let b = 0; b < 1024; b++) {
+                if (!(b & 1)) continue;
+                let c = 0, d = 0, a = 0, r = 0;
+                for (let i = 0; i < 10; i++) { const s = (b >> i) & 1 ? 1 : -1; if (s > 0) c++; d += s * N[i].nota; a += s * N[i].ata; r += s * N[i].def; }
+                if (c === 5) out.push({ b, d, a, r, coste: Math.abs(d) + 0.5 * Math.abs(a) + 0.5 * Math.abs(r) });
+            }
+            return out.sort((x, y) => x.coste - y.coste);
+        }
+
+        // Si se escribe un mote o un nombre nuevo aprobado, se usa el jugador de siempre
+        function resolverJugador(txt) {
+            const k = normalizeName(txt), history = JSON.parse(localStorage.getItem('futsal_match_history') || '[]');
+            const real = key => { for (const m of history) for (const t of ['white', 'black']) for (const p of ((m.matchData || {})[t] || {}).players || []) if (normalizeName(p.name) === key) return p.name.trim(); return null; };
+            const propio = real(k); if (propio) return propio;
+            const e = Object.entries(nombresWeb).find(([, v]) => normalizeName(v.mote) === k || normalizeName(v.mostrar) === k);
+            return (e && real(e[0])) || txt.trim();
+        }
+
+        function convocados() { return Array.from(document.querySelectorAll('.gen-input')).map(i => i.value.trim()).filter(Boolean).map(resolverJugador); }
 
         function autoBalanceTeams() {
             triggerVibrate(50);
-            const genInputs = document.querySelectorAll('.gen-input');
-            let selectedPlayers = [];
-            genInputs.forEach(inp => {
-                if(inp.value.trim() !== '') selectedPlayers.push(inp.value.trim());
-            });
+            const sel = convocados(), keys = sel.map(normalizeName);
+            if (sel.length < 10) { customAlert("Generador", "Por favor, introduce los 10 jugadores convocados para hacer el balanceo."); return; }
+            const rep = sel.filter((x, i) => keys.indexOf(keys[i]) !== i);
+            if (rep.length) { customAlert("Generador", `${rep[0]} está repetido. Cada jugador solo puede aparecer una vez.`); return; }
+            const nota = calcularNotas(JSON.parse(localStorage.getItem('futsal_match_history') || '[]'), leerNiveles());
+            const todos = todosLosRepartos(keys, nota), bits = x => { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; };
+            const eleg = [todos[0]];
+            // La 2ª y la 3ª cambian al menos a dos jugadores de cada equipo, para que sean opciones de verdad
+            for (const t of todos) { if (eleg.length === 3) break; if (eleg.every(e => { const c = bits(e.b & t.b); return c === 2 || c === 3; })) eleg.push(t); }
+            propuestas = eleg.map(t => ({ ...t, negro: sel.filter((_, i) => (t.b >> i) & 1), blanco: sel.filter((_, i) => !((t.b >> i) & 1)) }));
+            const nuevos = sel.filter((_, i) => !nota(keys[i]).pj);
+            const txt = d => { const a = Math.abs(d); return a < 0.4 ? 'Muy igualado' : a < 1.2 ? `Algo mejor el ${d > 0 ? 'Negro' : 'Blanco'}` : `Mejor el ${d > 0 ? 'Negro' : 'Blanco'}`; };
+            document.getElementById('prop-box').innerHTML =
+                (nuevos.length ? `<div class="prop-aviso">Sin partidos registrados: <b style="display:inline">${nuevos.map(escA).join(', ')}</b>. Cuentan como un jugador medio; revisa que el nombre esté bien escrito o ajusta su nivel.</div>` : '') +
+                `<div class="prop-list">${propuestas.map((p, i) => `<button type="button" class="prop" onclick="elegirPropuesta(${i})"><b>Opción ${i + 1}${i ? '' : ' (la más igualada)'}</b><span class="prop-eq"><span><b>⚪ Blanco</b>${p.blanco.map(escA).join('<br>')}</span><span><b>⚫ Negro</b>${p.negro.map(escA).join('<br>')}</span></span><small>${txt(p.d)}</small></button>`).join('')}</div>`;
+            elegirPropuesta(0);
+        }
 
-            if (selectedPlayers.length < 10) {
-                customAlert("Generador", "Por favor, introduce los 10 jugadores convocados para hacer el balanceo.");
-                return;
-            }
-
-            const history = JSON.parse(localStorage.getItem('futsal_match_history') || '[]');
-            let playerScores = {};
-
-            selectedPlayers.forEach(name => {
-                const key = normalizeName(name);
-                let matches = 0, goals = 0, ast = 0, def = 0, pta = 0, fue = 0, fl = 0;
-
-                history.forEach(m => {
-                    ['white', 'black'].forEach(team => {
-                        m.matchData[team].players.forEach(p => {
-                            if (normalizeName(p.name) === key) {
-                                matches++;
-                                goals += (p.goalsList ? p.goalsList.length : 0);
-                                ast += (p.ast || 0);
-                                def += (p.def || 0);
-                                pta += (p.p || 0);
-                                fue += (p.f || 0);
-                                fl += (p.fl || 0);
-                            }
-                        });
-                    });
-                });
-
-                if (matches === 0) {
-                    playerScores[key] = { rawName: name, score: 5.0 };
-                } else {
-                    let goalsAvg = goals / matches;
-                    let astAvg = ast / matches;
-                    let defAvg = def / matches;
-                    let prec = (goals + pta) / Math.max(1, goals + pta + fue) * 100;
-                    let foulsAvg = fl / matches;
-
-                    let score = (goalsAvg * 3.0) + (astAvg * 2.5) + (defAvg * 2.0) + (prec * 0.05) - (foulsAvg * 1.5);
-                    playerScores[key] = { rawName: name, score: Math.max(1.0, score) };
-                }
-            });
-
-            let bestDiff = Infinity;
-            let bestTeamA = [];
-            let bestTeamB = [];
-
-            function getKCombinations(arr, k) {
-                if (k === 0) return [[]];
-                if (arr.length === 0) return [];
-                const head = arr[0];
-                const tail = arr.slice(1);
-                const withHead = getKCombinations(tail, k - 1).map(c => [head, ...c]);
-                const withoutHead = getKCombinations(tail, k);
-                return [...withHead, ...withoutHead];
-            }
-
-            const combinations = getKCombinations(selectedPlayers, 5);
-
-            combinations.forEach(teamA => {
-                const teamB = selectedPlayers.filter(p => !teamA.includes(p));
-                let scoreA = teamA.reduce((sum, p) => sum + playerScores[normalizeName(p)].score, 0);
-                let scoreB = teamB.reduce((sum, p) => sum + playerScores[normalizeName(p)].score, 0);
-                let diff = Math.abs(scoreA - scoreB);
-
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    bestTeamA = teamA;
-                    bestTeamB = teamB;
-                }
-            });
-
-            const blackInputs = document.querySelectorAll('.black-player');
-            const whiteInputs = document.querySelectorAll('.white-player');
-
-            bestTeamA.forEach((p, idx) => { blackInputs[idx].value = p; });
-            bestTeamB.forEach((p, idx) => { whiteInputs[idx].value = p; });
-
+        function elegirPropuesta(i) {
+            const p = propuestas[i]; if (!p) return;
+            document.querySelectorAll('.black-player').forEach((e, j) => e.value = p.negro[j]);
+            document.querySelectorAll('.white-player').forEach((e, j) => e.value = p.blanco[j]);
+            document.querySelectorAll('.prop').forEach((e, j) => e.classList.toggle('sel', j === i));
             checkInputs();
-            customAlert("Balanceo Completado", `¡Equipos asignados con éxito!\nDiferencia estimada entre equipos: ${bestDiff.toFixed(2)} pts.`);
+        }
+
+        function pintarNiveles() {
+            const el = document.getElementById('niv-list'), niv = leerNiveles(), sel = convocados();
+            el.innerHTML = sel.length ? sel.map(n => { const k = normalizeName(n), v = (niv[k] || {}).n || 0; return `<label class="niv-row"><span>${escA(n)}</span><select data-k="${escA(k)}" onchange="guardarNivel(this.dataset.k, +this.value)">${NIVELES.map(([x, t]) => `<option value="${x}"${x === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`; }).join('') : '<p style="margin:6px 0;color:#666">Escribe primero a los convocados.</p>';
+        }
+        document.getElementById('generator-inputs-grid').addEventListener('change', () => { if (document.getElementById('niv-box').open) pintarNiveles(); });
+
+        function guardarNivel(k, n) {
+            const niv = leerNiveles(); niv[k] = { n, t: Date.now() };
+            localStorage.setItem('futsal_niveles', JSON.stringify(niv));
+            if (propuestas.length) autoBalanceTeams();
+            sincronizarNiveles();
+        }
+
+        // Los niveles viajan entre tus dispositivos en un documento que solo puede leer el administrador
+        async function sincronizarNiveles() {
+            try {
+                const user = await new Promise(res => { const off = auth.onAuthStateChanged(u => { off(); res(u); }); });
+                if (!user) return;
+                const ref = db.collection('privado').doc('niveles'), d = (await ref.get()).data() || {}, nube = d.niveles || {}, niv = leerNiveles();
+                Object.keys(nube).forEach(k => { if (!niv[k] || (nube[k].t || 0) > (niv[k].t || 0)) niv[k] = nube[k]; });
+                localStorage.setItem('futsal_niveles', JSON.stringify(niv));
+                if (Object.keys(niv).some(k => !nube[k] || nube[k].t !== niv[k].t)) await ref.set({ niveles: niv });
+            } catch (e) { console.warn('Niveles solo en este dispositivo:', e.message); }
+        }
+        async function cargarNombresWeb() {
+            try { const o = {}; (await db.collection('nombres').get()).forEach(d => { const v = d.data(); if (v.key) o[v.key] = v; }); nombresWeb = o; } catch (e) {}
+        }
+        window.addEventListener('load', () => { cargarNombresWeb(); sincronizarNiveles(); });
+
+        function textoEquipos() {
+            const lista = c => Array.from(document.querySelectorAll(c)).map((e, i) => { const n = e.value.trim(), w = nombresWeb[normalizeName(n)] || {}; return `${i + 1}. ${w.mote || w.mostrar || n}`; }).join('\n');
+            return `EQUIPO 1 - BLANCO/ROJO\n\n${lista('.white-player')}\n\nEQUIPO 2 - NEGRO/AZUL\n\n${lista('.black-player')}`;
+        }
+        async function enviarEquipos() {
+            const text = textoEquipos();
+            if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+                try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; }
+            }
+            try { await navigator.clipboard.writeText(text); customAlert('Equipos copiados', 'Ya puedes pegarlos en el grupo de WhatsApp.'); }
+            catch (e) { prompt('Copia los equipos:', text); }
         }
 
         function saveActiveSession() {
@@ -1584,7 +1649,7 @@ body.gk-flash::after{content:'';position:fixed;inset:0;pointer-events:none;z-ind
                             if (match && match.matchData) {
                                 const hIdx = history.findIndex(m => String(m.id) === String(match.id));
                                 if (hIdx < 0) { history.push(match); importedMatchesCount++; }
-                                else if (match.reemplazar) { history[hIdx] = match; importedMatchesCount++; }
+                                else if (match.reemplazar) { const prev = history[hIdx]; match.rev = Math.max(match.rev || 0, (prev.rev || 0) + 1); if (!nNotas(match) && nNotas(prev)) match.varNotes = prev.varNotes; history[hIdx] = match; importedMatchesCount++; }
 
                                 ['white', 'black'].forEach(team => {
                                     if (match.matchData[team] && match.matchData[team].players) {
@@ -1807,18 +1872,32 @@ async function ensureLogin() {
   catch (e) { customAlert('Nube', 'No se pudo iniciar sesión: ' + e.message); return false; }
 }
 
-// Sube todos los partidos locales (se puede repetir sin duplicar: usa el id como clave)
+// Compara dos partidos sin importar el orden de los campos
+const firmaPartido = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((o, q) => (o[q] = v[q], o), {}) : v);
+const nNotas = m => Object.keys((m && m.varNotes) || {}).length;
+// Entre la copia local y la de la nube se queda la más nueva (rev) y nunca pierde los comentarios VAR
+function fusionar(local, nube) {
+  if (!nube) return local;
+  const lr = local.rev || 0, nr = nube.rev || 0, gana = nr > lr ? nube : local, otra = gana === nube ? local : nube;
+  return !nNotas(gana) && nNotas(otra) ? { ...gana, varNotes: otra.varNotes } : gana;
+}
+
+// Sube los partidos que falten o hayan cambiado, sin pisar versiones más nuevas de la nube
 async function cloudPush(silent) {
   try {
     if (!(await ensureLogin())) return;
-    const history = JSON.parse(localStorage.getItem('futsal_match_history') || '[]');
-    for (let i = 0; i < history.length; i += 400) {
+    const nube = {};
+    (await db.collection('partidos').get({ source: 'server' })).forEach(d => { nube[d.id] = d.data(); });
+    const history = JSON.parse(localStorage.getItem('futsal_match_history') || '[]').map(m => fusionar(m, nube[String(m.id)]));
+    localStorage.setItem('futsal_match_history', JSON.stringify(history));
+    const cambios = history.filter(m => !nube[String(m.id)] || firmaPartido(m) !== firmaPartido(nube[String(m.id)]));
+    for (let i = 0; i < cambios.length; i += 400) {
       const batch = db.batch();
-      history.slice(i, i + 400).forEach(m =>
+      cambios.slice(i, i + 400).forEach(m =>
         batch.set(db.collection('partidos').doc(String(m.id)), JSON.parse(JSON.stringify(m))));
       await batch.commit();
     }
-    if (!silent) customAlert('Nube', `Subidos ${history.length} partido(s).`);
+    if (!silent) customAlert('Nube', cambios.length ? `Subidos ${cambios.length} partido(s) nuevos o cambiados. Total: ${history.length}.` : `Todo estaba ya al día (${history.length} partidos).`);
   } catch (e) {
     customAlert('Nube', 'No se pudo subir (¿sin conexión?). Pulsa Subir cuando tengas cobertura. ' + e.message);
   }
@@ -1834,7 +1913,7 @@ async function cloudPull(silent) {
     snap.forEach(d => {
       const m = d.data();
       const hi = history.findIndex(h => String(h.id) === String(m.id));
-      if (hi >= 0) { if ((m.rev || 0) > (history[hi].rev || 0)) { history[hi] = m; added++; } return; }
+      if (hi >= 0) { const f = fusionar(history[hi], m); if (f !== history[hi]) { history[hi] = f; added++; } return; }
       history.push(m); added++;
       ['white', 'black'].forEach(t => ((m.matchData && m.matchData[t] && m.matchData[t].players) || []).forEach(p => {
         if (p.name && !saved.some(s => normalizeName(s) === normalizeName(p.name))) saved.push(p.name.trim());
@@ -1844,7 +1923,7 @@ async function cloudPull(silent) {
     localStorage.setItem('futsal_match_history', JSON.stringify(history));
     localStorage.setItem('futsal_saved_players', JSON.stringify(saved));
     loadPlayerSuggestions(); populateMonthFilter(); renderHistoryAndAwards();
-    if (!silent || added) customAlert('Nube', `Se han descargado ${added} partido(s) nuevo(s).`);
+    if (!silent || added) customAlert('Nube', `Se han descargado ${added} partido(s) nuevos o actualizados.`);
   } catch (e) {
     if (!silent) customAlert('Nube', 'No se pudo descargar: ' + e.message);
   }
@@ -1931,7 +2010,7 @@ function guardarVar() {
   const history = JSON.parse(localStorage.getItem('futsal_match_history') || '[]'), m = history.find(x => x.id === curMatchId); if (!m) return;
   const notes = Informe.parse(document.getElementById('var-txt').value);
   if (!Object.keys(notes).length) { customAlert('Comentarios', 'No encuentro etiquetas como [METRICAS] o [BLANCO] en el texto.'); return; }
-  m.varNotes = notes; localStorage.setItem('futsal_match_history', JSON.stringify(history));
+  m.varNotes = notes; m.rev = (m.rev || 0) + 1; localStorage.setItem('futsal_match_history', JSON.stringify(history));
   renderInformeAdmin(); cloudPush(true);
 }
 viewHistoryMatchReport = function (id) {
